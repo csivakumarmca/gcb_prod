@@ -1,9 +1,9 @@
 # AFT Genesys Context Bridge (AFT GCB)
 
-- PROD package: `v1.0.1`
-- ChatMonitor UI: `v1.0.1`
-- Prospects: `Prospects_v3.42`
-- Production cache: `100001`
+- PROD package: `v1.0.0`
+- ChatMonitor UI: `v1.0.0`
+- Prospects: `Prospects_v1.0.0`
+- Production cache: `100002`
 - Environment: `PRODUCTION`
 - Release track: `PROD`
 - Source baseline: `AFT_GCB_PROD_v1.0.0_contact_search_selection_fix_v2`

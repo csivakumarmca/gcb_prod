@@ -9,8 +9,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Prospects_v3.42</title>
-    <link rel="stylesheet" href="./css/prospects.css?v=100001" />
+    <title>Prospects_v1.0.0</title>
+    <link rel="stylesheet" href="./css/prospects.css?v=100002" />
 </head>
   <body>
     <main class="prospect-layout">
@@ -98,7 +98,7 @@
   <script>
       const DEFAULT_OAUTH_CLIENT_ID = "cc8cd8bf-0e14-4b14-9e4f-4849bc23ed00";
       const DEFAULT_GENESYS_REGION = "mypurecloud.ie";
-      const DEFAULT_APP_VERSION = "Prospects_v1.0.1";
+      const DEFAULT_APP_VERSION = "Prospects_v1.0.0";
       const STORAGE_CLIENT_ID = "gcb_clientId";
       const STORAGE_REGION = "gcb_region";
       const STORAGE_PROSPECTS_ORIGINAL_QUERY = "gcb_prospects_original_query";
@@ -1247,9 +1247,16 @@ if (!interactionType) {
           appendSubmitLog("PROSPECT_DATA_SAVED");
           await updateAssignDebugAttribute(token);
 
-          // Write the final Prospect log marker first.
+          // Keep the existing Prospect log marker for backward compatibility
+          // with DEV and any trigger configuration that still checks the log.
           appendSubmitLog("WORKFLOW_TRIGGERED_STATUS_PENDING");
           await updateAssignDebugAttribute(token);
+
+          // Dedicated operational trigger marker. This must not depend on the
+          // participant logging flag.
+          await setParticipantAttributes(token, {
+            AFT_GCB_ProspectTriggerStatus: "READY"
+          });
 
           // PENDING must be the final participant-data update because it is the
           // Process Automation Trigger match condition. Do not write any
