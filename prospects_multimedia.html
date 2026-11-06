@@ -1,0 +1,1546 @@
+<!--
+  Author: Sivakumar Chandrahasu | Created: 2026-07-07 | Updated: 2026-07-20
+  Purpose: Prospects wrap-up page for Contact Reason and Interaction Outcome selection.
+           Loads Architect-prepared participant values, filters outcomes, and submits Prospect data to the workflow-trigger process. Maintenance fix: save the final log marker before PENDING so PENDING remains the final participant-data update.
+           Can open directly and silently recover through index.html only when token is missing.
+-->
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Prospects_v1.0.2</title>
+    <link rel="stylesheet" href="./css/prospects.css?v=100000" />
+</head>
+  <body>
+    <main class="prospect-layout">
+      <section class="customer-details-section" aria-labelledby="customerDetailsTitle">
+        <div class="section-title-bar" id="customerDetailsTitle">Customer Details</div>
+        <div class="customer-details-frame">
+          <div class="customer-details-grid">
+            <div class="customer-detail-field">
+              <label class="field-label" for="customerName">Customer Name</label>
+              <input class="customer-detail-input" id="customerName" type="text" readonly />
+            </div>
+            <div class="customer-detail-field">
+              <label class="field-label" for="customerType">Customer Type</label>
+              <input class="customer-detail-input" id="customerType" type="text" readonly />
+            </div>
+            <div class="customer-detail-field">
+              <label class="field-label" for="customerMobileNumber">Mobile Number</label>
+              <input class="customer-detail-input" id="customerMobileNumber" type="text" readonly />
+            </div>
+            <div class="customer-detail-field">
+              <label class="field-label" for="cardAccountSelect">Card No / Account</label>
+              <select class="customer-detail-select" id="cardAccountSelect">
+                <option value="">Select Card/Account</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="service-classification-section" aria-labelledby="serviceClassificationTitle">
+        <div class="section-title-bar" id="serviceClassificationTitle">Service Classification</div>
+        <div class="service-classification-body">
+          <div class="interaction-row">
+        <label class="field-label" for="interactionType">Type of Interaction</label>
+        <select id="interactionType">
+          <option value="">---Select---</option>
+        </select>
+      </div>
+
+      <section class="panel-grid">
+        <article class="list-panel" id="contactPanel">
+          <div class="panel-title">Contact Reason</div>
+          <div class="list-body">
+            <div class="search-row">
+              <input class="search-input" placeholder="Type to search Contact Reason" />
+              <button class="reset-selection-button" id="resetContactReasonButton" type="button">Reset</button>
+            </div>
+            <div class="options" id="contactOptions"></div>
+          </div>
+        </article>
+
+        <article class="list-panel" id="outcomePanel">
+          <div class="panel-title">Interaction Outcome</div>
+          <div class="list-body">
+            <input class="search-input" placeholder="Type to search Interaction Outcome" />
+            <div class="options" id="outcomeOptions"></div>
+          </div>
+        </article>
+      </section>
+
+      <section class="remarks-wrap">
+        <label class="field-label" for="remarks">Remarks</label>
+        <textarea id="remarks" placeholder="Type remarks here..."></textarea>
+      </section>
+
+      <div class="submit-row">
+        <button class="submit-button" type="button">Submit</button>
+        <span class="validation-message" id="validationMessage" role="status"></span>
+      </div>
+      <div class="runtime-row" id="authRow" hidden>
+        <button class="runtime-button" id="loginButton" type="button">Login / Refresh Token</button>
+      </div>
+      <div class="runtime-row" id="runtimeStatusRow" hidden>
+        <span class="runtime-status" id="runtimeStatus" role="status"></span>
+      </div>
+      <div class="debug-box" id="debugBox" hidden>
+        <div class="debug-title">Debug Parameters</div>
+        <div id="debugParams"></div>
+      </div>
+        </div>
+      </section>
+    </main>
+
+    <script src="./js/gcb-debug.js"></script>
+  <script>
+      const DEFAULT_OAUTH_CLIENT_ID = "cc8cd8bf-0e14-4b14-9e4f-4849bc23ed00";
+      const DEFAULT_GENESYS_REGION = "mypurecloud.ie";
+      const DEFAULT_APP_VERSION = "Prospects_v1.0.2";
+      const STORAGE_CLIENT_ID = "gcb_clientId";
+      const STORAGE_REGION = "gcb_region";
+      const STORAGE_PROSPECTS_ORIGINAL_QUERY = "gcb_prospects_original_query";
+      const REDIRECT_URI = window.location.origin + window.location.pathname.replace(/\/[^\/]*$/, "/index.html");
+
+      const params = new URLSearchParams(window.location.search);
+      const APP_VERSION = getParam("version") || getParam("prospectsVersion") || DEFAULT_APP_VERSION;
+      const DEBUG_PANEL_ENABLED = getBooleanParam("debugPanel", false) || getBooleanParam("pageDebug", false) || getBooleanParam("showPageDebug", false);
+      const AUTO_REFRESH_TOKEN_ENABLED = getBooleanParam("autoRefreshToken", true) || getBooleanParam("autoLogin", false);
+      const STORAGE_PROSPECTS_AUTO_REFRESH_BLOCKED = "gcb_prospects_auto_refresh_blocked";
+      const STORAGE_PROSPECTS_LOAD_RECOVERY_ATTEMPTED = "gcb_prospects_load_recovery_attempted";
+      const context = {
+        conversationId: getParam("conversationId"),
+        // Canonical Agent Script runtime parameters are preferred.
+        // Legacy aliases remain only as backward-compatible fallbacks.
+        communicationId: getParam("agentCommunicationId") || getParam("communicationId"),
+        participantId: getParam("agentParticipantId") || getParam("participantId"),
+      };
+
+      const customerDetails = {
+        name: getFirstParam(["customerName", "SI_Customer_Name", "siCustomerName"]),
+        type: getFirstParam(["customerType", "SI_Customer_Type", "siCustomerType"]),
+        mobileNumber: getFirstParam(["mobileNumber", "customerMobileNumber", "SI_Customer_MobileNumber", "siCustomerMobileNumber"]),
+        cardAccountIdListRaw: getFirstParam([
+          "prospectAccountOrCardIdList",
+          "SI_Prospect_AccountOrCard_IdList",
+          "siProspectAccountOrCardIdList"
+        ]),
+        cardAccountDisplayListRaw: getFirstParam([
+          "prospectAccountOrCardDisplayList",
+          "SI_Prospect_AccountOrCard_DisplayList",
+          "siProspectAccountOrCardDisplayList"
+        ]),
+      };
+
+      const OAUTH_CLIENT_ID = getParam("clientId") || sessionStorage.getItem(STORAGE_CLIENT_ID) || DEFAULT_OAUTH_CLIENT_ID;
+      const GENESYS_REGION = getParam("region") || getParam("gcTargetEnv") || sessionStorage.getItem(STORAGE_REGION) || DEFAULT_GENESYS_REGION;
+      const LOGIN_BASE = `https://login.${GENESYS_REGION}`;
+      const API_BASE = `https://api.${GENESYS_REGION}`;
+      // Backward compatibility: missing, empty, "null", or "undefined" means existing Messaging flow.
+      const rawMediaType = getParam("mediaType").trim().toLowerCase();
+      const MEDIA_ENDPOINTS = Object.freeze({
+        message: "messages", messaging: "messages", webmessaging: "messages",
+        voice: "calls", call: "calls", outboundvoice: "calls",
+        email: "emails", chat: "chats", callback: "callbacks"
+      });
+      const MEDIA_LABELS = Object.freeze({
+        messages: "Chat", calls: "Voice", emails: "Email",
+        chats: "Chat", callbacks: "Callback"
+      });
+      const mediaType = !rawMediaType || ["null", "undefined"].includes(rawMediaType)
+        ? "message" : rawMediaType;
+      const mediaEndpoint = MEDIA_ENDPOINTS[mediaType] || "";
+      const selectedChannel = MEDIA_LABELS[mediaEndpoint] || "";
+      function getMediaEndpoint() {
+        if (!mediaEndpoint) throw new Error(`Unsupported mediaType: ${mediaType}`);
+        return mediaEndpoint;
+      }
+      const SEARCH_DEBUG_ATTRIBUTE_NAME = "AFT_GCB_Logs_Prospects";
+      const ASSIGN_DEBUG_ATTRIBUTE_NAME = "AFT_GCB_Logs_Prospects";
+      let ENABLE_PARTICIPANT_LOGS = true;
+      let ENABLE_BROWSER_DEBUG = true;
+      const DEBUG_ATTRIBUTE_MAX_LENGTH = 20000;
+      const draftKey = `RAK_PROSPECTS_DRAFT_${context.conversationId}_${context.communicationId}`;
+
+
+      const wrapupConfig = {
+        disconnectAfterSubmit: false,
+        nameSeparator: " ⟹ ",
+      };
+
+      let CONTACT_REASON_SEPARATOR = " ⇢ ";
+      let INTERACTION_OUTCOME_SEPARATOR = CONTACT_REASON_SEPARATOR;
+      let INTERACTION_OUTCOME_MULTI_SELECT = false;
+      let MAX_CONTACT_REASON_SELECTIONS = 0;
+
+
+      const participantProspectData = {
+        interactionTypeListJson: "",
+        contactReasonListJson: "",
+        interactionOutcomeListJson: "",
+      };
+
+      const state = {
+        types: [],
+        contactReasons: [],
+        outcomes: [],
+        prospectRows: [],
+        selectedContactReasons: new Map(),
+        selectedOutcomes: new Map(),
+        debugInfo: {
+          typeRows: 0,
+          mappingRows: 0,
+          activeMappingRows: 0,
+          typeOptions: 0,
+          contactOptions: 0,
+          outcomeOptions: 0,
+          typeColumns: "",
+          mappingColumns: "",
+          wrapupCodeName: "",
+          wrapupCodeId: "",
+          wrapupCreated: "",
+          searchLog: "",
+          submitLog: "",
+        },
+      };
+
+      const customerNameInput = document.getElementById("customerName");
+      const customerTypeInput = document.getElementById("customerType");
+      const customerMobileInput = document.getElementById("customerMobileNumber");
+      const cardAccountSelect = document.getElementById("cardAccountSelect");
+      const typeSelect = document.getElementById("interactionType");
+      const contactPanel = document.getElementById("contactPanel");
+      const outcomePanel = document.getElementById("outcomePanel");
+      const contactSearch = contactPanel.querySelector(".search-input");
+      const resetContactReasonButton = document.getElementById("resetContactReasonButton");
+      const outcomeSearch = outcomePanel.querySelector(".search-input");
+      const remarks = document.getElementById("remarks");
+      const validationMessage = document.getElementById("validationMessage");
+      const runtimeStatus = document.getElementById("runtimeStatus");
+      const runtimeStatusRow = document.getElementById("runtimeStatusRow");
+      const debugParams = document.getElementById("debugParams");
+      const debugBox = document.getElementById("debugBox");
+      const authRow = document.getElementById("authRow");
+      const loginButton = document.getElementById("loginButton");
+      const submitButton = document.querySelector(".submit-button");
+
+
+
+      function centralStatus(key, stateValue, reason) {
+        try {
+          if (!window.GcbDebug || !window.GcbDebug.setStatus) return;
+          const statusKeyMap = {
+            prospects: "prospects",
+            prospect: "prospects",
+            holdresume: "holdResume",
+            holdResume: "holdResume",
+            sendGreeting: "sendGreeting",
+            sendmsg: "sendGreeting",
+            oauth: "oauth"
+          };
+          const statusKey = statusKeyMap[key] || key;
+          const stateText = String(stateValue || "pending").toLowerCase();
+          const level = stateText === "failed" ? "ERROR" : "INFO";
+          const message = reason || "";
+          window.GcbDebug.setStatus(statusKey, stateText, message);
+          if (window.GcbDebug.log) {
+            window.GcbDebug.log(level, "STATUS_" + String(statusKey).toUpperCase(), message);
+          }
+        } catch (_) {
+          // Central debug must never block Prospects business submit/load.
+        }
+      }
+
+      init();
+
+      function getFirstParam(names) {
+        for (const name of names || []) {
+          const value = getParam(name);
+          if (value) return value;
+        }
+        return "";
+      }
+
+      function parseParticipantList(rawValue) {
+        const raw = String(rawValue || "").trim();
+        if (!raw) return [];
+
+        let parsed = null;
+        try {
+          parsed = JSON.parse(raw);
+        } catch (_) {
+          parsed = null;
+        }
+
+        const source = Array.isArray(parsed)
+          ? parsed
+          : raw.split(/\r?\n|\||;/).flatMap((part) => {
+              const text = String(part || "").trim();
+              if (!text) return [];
+              if (text.includes(",") && !text.includes(" - ")) {
+                return text.split(",").map((item) => item.trim()).filter(Boolean);
+              }
+              return [text];
+            });
+
+        return source
+          .map((item) => String(item ?? "").trim())
+          .filter(Boolean);
+      }
+
+      function inferCardAccountType(displayText) {
+        const text = String(displayText || "").trim().toLowerCase();
+        if (text.startsWith("card") || text.includes(" card ")) return "Card";
+        if (text.startsWith("account") || text.includes(" account ")) return "Account";
+        return "";
+      }
+
+      function buildCardAccountItems(idListRaw, displayListRaw) {
+        const ids = parseParticipantList(idListRaw);
+        const displays = parseParticipantList(displayListRaw);
+        const count = Math.min(ids.length, displays.length);
+        const items = [];
+
+        for (let index = 0; index < count; index += 1) {
+          const id = ids[index];
+          const display = displays[index];
+          if (!id || !display) continue;
+          items.push({
+            value: id,
+            label: display,
+            type: inferCardAccountType(display),
+          });
+        }
+
+        return items;
+      }
+
+      function renderCustomerDetails() {
+        customerNameInput.value = customerDetails.name || "";
+        customerTypeInput.value = customerDetails.type || "";
+        customerMobileInput.value = customerDetails.mobileNumber || "";
+
+        const previousValue = cardAccountSelect.value;
+        const items = buildCardAccountItems(
+          customerDetails.cardAccountIdListRaw,
+          customerDetails.cardAccountDisplayListRaw
+        );
+        cardAccountSelect.innerHTML = '<option value="">Select Card/Account</option>';
+
+        items.forEach((item) => {
+          const option = document.createElement("option");
+          option.value = item.value;
+          option.textContent = item.label;
+          option.dataset.type = item.type || "";
+          cardAccountSelect.appendChild(option);
+        });
+
+        const draft = getDraft();
+        const savedValue = draft && draft.cardAccountValue ? draft.cardAccountValue : "";
+        const targetValue = previousValue || savedValue;
+        if (targetValue && Array.from(cardAccountSelect.options).some((option) => option.value === targetValue)) {
+          cardAccountSelect.value = targetValue;
+        }
+      }
+
+      function applyCustomerDetailsFromParticipantAttributes(attrs) {
+        if (!attrs) return;
+
+        customerDetails.name = customerDetails.name ||
+          participantAttrText(attrs, "SI_Customer_Name",
+            participantAttrText(attrs, "Customer_Name",
+              participantAttrText(attrs, "InitiatedCustomeName", "")));
+
+        customerDetails.type = customerDetails.type ||
+          participantAttrText(attrs, "SI_Customer_Type",
+            participantAttrText(attrs, "Customer_Type",
+              participantAttrText(attrs, "accountType", "")));
+
+        customerDetails.mobileNumber = customerDetails.mobileNumber ||
+          participantAttrText(attrs, "SI_Customer_MobileNumber",
+            participantAttrText(attrs, "Customer_MobileNumber",
+              participantAttrText(attrs, "mobileNumber", "")));
+
+        customerDetails.cardAccountIdListRaw = customerDetails.cardAccountIdListRaw ||
+          participantAttrText(attrs, "SI_Prospect_AccountOrCard_IdList", "");
+
+        customerDetails.cardAccountDisplayListRaw = customerDetails.cardAccountDisplayListRaw ||
+          participantAttrText(attrs, "SI_Prospect_AccountOrCard_DisplayList", "");
+
+        renderCustomerDetails();
+      }
+
+      function getSelectedCardAccount() {
+        const option = cardAccountSelect.options[cardAccountSelect.selectedIndex];
+        if (!option || !option.value) {
+          return { value: "", label: "", type: "" };
+        }
+        return {
+          value: option.value,
+          label: option.textContent || option.value,
+          type: option.dataset.type || "",
+        };
+      }
+
+
+      function participantAttrText(attrs, name, fallback) {
+        const value = attrs && Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : undefined;
+        const text = String(value == null ? "" : value).trim();
+        return text || String(fallback == null ? "" : fallback);
+      }
+      function participantAttrBool(attrs, name, fallback) {
+        const text = participantAttrText(attrs, name, "").toLowerCase();
+        if (["true", "yes", "1", "y"].includes(text)) return true;
+        if (["false", "no", "0", "n"].includes(text)) return false;
+        return fallback;
+      }
+      function participantAttrNonNegativeInteger(attrs, name, fallback = 0) {
+        const raw = participantAttrText(attrs, name, "");
+        if (!String(raw || "").trim()) return fallback;
+        const parsed = Number.parseInt(String(raw).trim(), 10);
+        if (!Number.isFinite(parsed) || parsed < 0) return fallback;
+        return parsed;
+      }
+      function mergeParticipantAttributes(conversation) {
+        const output = {};
+        const participants = Array.isArray(conversation && conversation.participants) ? conversation.participants : [];
+        participants.forEach((participant) => {
+          if (participant && participant.attributes) Object.assign(output, participant.attributes);
+        });
+        participants.forEach((participant) => {
+          if (participant && participant.id === context.participantId && participant.attributes) {
+            Object.assign(output, participant.attributes);
+          }
+        });
+        return output;
+      }
+      async function loadParticipantConfiguration(token) {
+        if (!token || !context.conversationId) return;
+        const response = await fetch(`${API_BASE}/api/v2/conversations/${getMediaEndpoint()}/${encodeURIComponent(context.conversationId)}`, {
+          method: "GET",
+          headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        });
+        if (!response.ok) throw new Error(`Participant configuration fetch failed: ${response.status}`);
+        const conversation = await response.json();
+        const attrs = mergeParticipantAttributes(conversation);
+        applyCustomerDetailsFromParticipantAttributes(attrs);
+
+        participantProspectData.interactionTypeListJson =
+          participantAttrText(attrs, "SI_Prospect_InteractionTypeListJson", "");
+
+        participantProspectData.contactReasonListJson =
+          participantAttrText(attrs, "SI_Prospect_ContactReasonListJson", "");
+
+        participantProspectData.interactionOutcomeListJson =
+          participantAttrText(attrs, "SI_Prospect_InteractionOutcomeListJson", "");
+
+        wrapupConfig.disconnectAfterSubmit = participantAttrBool(attrs, "AFT_GCB_DisconnectAfterProspectsSubmit", wrapupConfig.disconnectAfterSubmit);
+        wrapupConfig.nameSeparator = participantAttrText(attrs, "AFT_GCB_WrapupNameSeparator", wrapupConfig.nameSeparator);
+        CONTACT_REASON_SEPARATOR = participantAttrText(attrs, "AFT_GCB_ContactReasonSeparator", CONTACT_REASON_SEPARATOR);
+        INTERACTION_OUTCOME_SEPARATOR = participantAttrText(attrs, "AFT_GCB_InteractionOutcomeSeparator", CONTACT_REASON_SEPARATOR);
+        INTERACTION_OUTCOME_MULTI_SELECT = participantAttrBool(attrs, "AFT_GCB_InteractionOutcomeMultiSelect", INTERACTION_OUTCOME_MULTI_SELECT);
+        MAX_CONTACT_REASON_SELECTIONS = participantAttrNonNegativeInteger(
+          attrs,
+          "AFT_GCB_ProspectMaxContactReasonSelections",
+          MAX_CONTACT_REASON_SELECTIONS
+        );
+        ENABLE_PARTICIPANT_LOGS = participantAttrBool(attrs, "AFT_GCB_EnableParticipantLogs", ENABLE_PARTICIPANT_LOGS);
+        ENABLE_BROWSER_DEBUG = participantAttrBool(attrs, "AFT_GCB_EnableBrowserDebug", ENABLE_BROWSER_DEBUG);
+        try { if (window.GcbDebug && window.GcbDebug.setEnabled) window.GcbDebug.setEnabled(ENABLE_BROWSER_DEBUG); } catch (_) {}
+      }
+
+      async function init() {
+        if (getParam("clientId")) sessionStorage.setItem(STORAGE_CLIENT_ID, getParam("clientId"));
+        if (getParam("region") || getParam("gcTargetEnv")) sessionStorage.setItem(STORAGE_REGION, getParam("region") || getParam("gcTargetEnv"));
+        applyPageRuntimeSettings();
+        renderDebugParameters();
+
+        const code = params.get("code");
+        if (code) {
+          try {
+            setRuntimeStatus("Completing Genesys login...");
+            await handleOAuthCallback(code);
+            sessionStorage.removeItem(STORAGE_PROSPECTS_AUTO_REFRESH_BLOCKED);
+            const originalQuery = sessionStorage.getItem(STORAGE_PROSPECTS_ORIGINAL_QUERY) || "";
+            sessionStorage.removeItem(STORAGE_PROSPECTS_ORIGINAL_QUERY);
+            window.location.replace(REDIRECT_URI + (originalQuery || ""));
+            return;
+          } catch (error) {
+            sessionStorage.setItem(STORAGE_PROSPECTS_AUTO_REFRESH_BLOCKED, "true");
+            setRuntimeStatus("Login failed: " + getErrorMessage(error), true);
+          }
+        }
+
+        renderCustomerDetails();
+        loginButton.addEventListener("click", loginOrRefreshOAuthToken);
+        cardAccountSelect.addEventListener("change", saveDraft);
+        typeSelect.addEventListener("change", onTypeChange);
+        contactSearch.addEventListener("input", applyContactReasonSearch);
+        resetContactReasonButton.addEventListener("click", resetContactReasonSelections);
+        outcomeSearch.addEventListener("input", applyInteractionOutcomeSearch);
+        remarks.addEventListener("input", saveDraft);
+        submitButton.addEventListener("click", submitProspects);
+
+        restoreDraft();
+
+        const token = getAccessToken();
+        authRow.hidden = true;
+        if (!token) {
+          if (AUTO_REFRESH_TOKEN_ENABLED && sessionStorage.getItem(STORAGE_PROSPECTS_AUTO_REFRESH_BLOCKED) !== "true") {
+            authRow.hidden = true;
+            setRuntimeStatus("OAuth/MFA is required. Opening secure login...");
+            await autoRefreshOAuthToken();
+            return;
+          }
+          authRow.hidden = true;
+          setRuntimeStatus("OAuth token missing. Token refresh is required.");
+          clearDynamicLists();
+          return;
+        }
+
+        try {
+          await loadParticipantConfiguration(token);
+        } catch (configError) {
+          setRuntimeStatus("Participant configuration could not be refreshed. Safe defaults are being used: " + getErrorMessage(configError), true);
+        }
+        await loadLiveData(token);
+      }
+
+      function applyPageRuntimeSettings() {
+        document.title = `${APP_VERSION} - Prospects`;
+        document.body.setAttribute("data-prospects-version", APP_VERSION);
+        if (debugBox) debugBox.hidden = !DEBUG_PANEL_ENABLED;
+        if (runtimeStatusRow) runtimeStatusRow.hidden = !DEBUG_PANEL_ENABLED;
+      }
+
+      function getParam(name) {
+        return cleanRuntimeValue(params.get(name) || "");
+      }
+
+      function getBooleanParam(name, defaultValue) {
+        const value = getParam(name);
+        if (!value) return defaultValue;
+        return ["true", "1", "yes", "y"].includes(value.toLowerCase());
+      }
+
+      function cleanRuntimeValue(value) {
+        const text = String(value || "").trim();
+        if (!text || text === "{{" + text.slice(2)) return "";
+        if (/^\{\{.*\}\}$/.test(text)) return "";
+        return text;
+      }
+
+      function setRuntimeStatus(message, isError = false) {
+        runtimeStatus.textContent = message || "";
+        runtimeStatus.style.color = isError ? "#d71920" : "#006d8f";
+        if (runtimeStatusRow) runtimeStatusRow.hidden = !(DEBUG_PANEL_ENABLED || isError);
+      }
+
+      function renderDebugParameters() {
+        debugParams.textContent = [
+          `version: ${APP_VERSION || "[missing]"}`,
+          `debugPanel: ${String(DEBUG_PANEL_ENABLED)}`,
+          `autoRefreshToken: ${String(AUTO_REFRESH_TOKEN_ENABLED)}`,
+          `interactionOutcomeMultiSelect: ${String(INTERACTION_OUTCOME_MULTI_SELECT)}`,
+          `loadRecoveryAttempted: ${sessionStorage.getItem(STORAGE_PROSPECTS_LOAD_RECOVERY_ATTEMPTED) || "false"}`,
+          `conversationId: ${context.conversationId || "[missing]"}`,
+          `agentCommunicationId: ${context.communicationId || "[missing]"}`,
+          `agentParticipantId: ${context.participantId || "[missing]"}`,
+          `region: ${GENESYS_REGION || "[missing]"}`,
+          `mediaType: ${mediaType}${!rawMediaType || ["null", "undefined"].includes(rawMediaType) ? " (default)" : ""}`,
+          `mediaEndpoint: ${mediaEndpoint || "[unsupported]"}`,
+          `clientId: ${OAUTH_CLIENT_ID || "[missing]"}`,
+          `mappingSource: participant data`,
+          `contactReasonListJson: ${participantProspectData.contactReasonListJson ? "[available]" : "[missing]"}`,
+          `interactionOutcomeListJson: ${participantProspectData.interactionOutcomeListJson ? "[available]" : "[missing]"}`,
+          `maxContactReasonSelections: ${MAX_CONTACT_REASON_SELECTIONS > 0 ? MAX_CONTACT_REASON_SELECTIONS : "[unlimited]"}`,
+          `interactionTypeListJson: ${participantProspectData.interactionTypeListJson ? "[available]" : "[not supplied]"}`,
+          "",
+          `typeRows loaded: ${state.debugInfo.typeRows}`,
+          `mappingRows loaded: ${state.debugInfo.mappingRows}`,
+          `activeMappingRows: ${state.debugInfo.activeMappingRows}`,
+          `typeOptions rendered: ${state.debugInfo.typeOptions}`,
+          `contactOptions rendered: ${state.debugInfo.contactOptions}`,
+          `outcomeOptions rendered: ${state.debugInfo.outcomeOptions}`,
+          `type sample columns: ${state.debugInfo.typeColumns || "[none]"}`,
+          `mapping sample columns: ${state.debugInfo.mappingColumns || "[none]"}`,
+          `searchLog: ${state.debugInfo.searchLog || "[none]"}`,
+          "",
+          `wrapupCodeName: ${state.debugInfo.wrapupCodeName || "[none]"}`,
+          `wrapupCodeId: ${state.debugInfo.wrapupCodeId || "[none]"}`,
+          `wrapupCreated: ${state.debugInfo.wrapupCreated || "[none]"}`,
+          `disconnectAfterSubmit: ${wrapupConfig.disconnectAfterSubmit}`,
+          `submitLog: ${state.debugInfo.submitLog || "[none]"}`,
+        ].join("\n");
+      }
+
+      function clearDynamicLists() {
+        typeSelect.innerHTML = '<option value="">---Select---</option>';
+        renderOptions("contactReason", []);
+        renderOptions("outcome", []);
+      }
+
+      function parseParticipantJsonArray(rawValue, attributeName) {
+        const text = String(rawValue || "").trim();
+        if (!text) return [];
+
+        let parsed;
+        try {
+          parsed = JSON.parse(text);
+        } catch (error) {
+          throw new Error(`${attributeName} contains invalid JSON: ${error.message}`);
+        }
+
+        if (!Array.isArray(parsed)) {
+          throw new Error(`${attributeName} must contain a JSON array`);
+        }
+
+        return parsed.map((item) => cleanOptionValue(item));
+      }
+
+      function buildProspectRowsFromParticipantData() {
+        const contactReasons = parseParticipantJsonArray(
+          participantProspectData.contactReasonListJson,
+          "SI_Prospect_ContactReasonListJson"
+        );
+
+        const outcomes = parseParticipantJsonArray(
+          participantProspectData.interactionOutcomeListJson,
+          "SI_Prospect_InteractionOutcomeListJson"
+        );
+
+        if (!contactReasons.length && !outcomes.length) {
+          throw new Error(
+            "Prospect mapping participant data is missing: " +
+            "SI_Prospect_ContactReasonListJson / SI_Prospect_InteractionOutcomeListJson"
+          );
+        }
+
+        if (contactReasons.length !== outcomes.length) {
+          throw new Error(
+            `Prospect mapping list count mismatch: contactReasonCount=${contactReasons.length}, ` +
+            `interactionOutcomeCount=${outcomes.length}`
+          );
+        }
+
+        const rows = [];
+        for (let index = 0; index < contactReasons.length; index += 1) {
+          const contactReason = cleanOptionValue(contactReasons[index]);
+          const interactionOutcome = cleanOptionValue(outcomes[index]);
+          if (!contactReason || !interactionOutcome) continue;
+
+          rows.push({
+            typeOfInteraction: "",
+            contactReason,
+            interactionOutcome,
+            active: true,
+          });
+        }
+
+        return rows;
+      }
+
+      function loadInteractionTypesFromParticipantData() {
+        if (!String(participantProspectData.interactionTypeListJson || "").trim()) {
+          throw new Error("SI_Prospect_InteractionTypeListJson is missing");
+        }
+
+        const values = parseParticipantJsonArray(
+          participantProspectData.interactionTypeListJson,
+          "SI_Prospect_InteractionTypeListJson"
+        );
+
+        return uniqueSortedOptions(
+          values
+            .map((value) => cleanOptionValue(value))
+            .filter(Boolean)
+            .map((value) => ({ label: value, value }))
+        );
+      }
+
+      async function loadLiveData(token) {
+        try {
+          setRuntimeStatus("Loading Prospects values...");
+
+          state.prospectRows = buildProspectRowsFromParticipantData();
+          state.debugInfo.mappingRows = state.prospectRows.length;
+          state.debugInfo.activeMappingRows = state.prospectRows.length;
+          state.debugInfo.mappingColumns =
+            "SI_Prospect_ContactReasonListJson | SI_Prospect_InteractionOutcomeListJson";
+
+          state.types = loadInteractionTypesFromParticipantData();
+          state.debugInfo.typeRows = state.types.length;
+          state.debugInfo.typeColumns = "SI_Prospect_InteractionTypeListJson";
+
+          rebuildDependentOptionsFromRows();
+
+          renderTypeOptions();
+          restoreDraft();
+          if (state.prospectRows.length) rebuildDependentOptionsFromRows();
+          refreshDependentLists();
+          appendSearchLog(
+            "VALUES_LOADED" +
+            `::typeCount=${state.types.length}` +
+            `::mappingCount=${state.prospectRows.length}` +
+            `::contactOptionCount=${state.contactReasons.length}` +
+            `::outcomeOptionCount=${state.outcomes.length}`
+          );
+          sessionStorage.removeItem(STORAGE_PROSPECTS_LOAD_RECOVERY_ATTEMPTED);
+          await updateSearchDebugAttribute(token);
+          renderDebugParameters();
+          setRuntimeStatus("Prospects values loaded from participant data.");
+          centralStatus("prospects", "success", "Prospects values loaded from participant data.");
+        } catch (error) {
+          const errorMessage = getErrorMessage(error);
+          appendSearchLog("LOAD_ERROR::" + errorMessage);
+          centralStatus("prospects", "failed", errorMessage);
+
+          if (shouldRecoverGenesysLogin(error) && AUTO_REFRESH_TOKEN_ENABLED && sessionStorage.getItem(STORAGE_PROSPECTS_LOAD_RECOVERY_ATTEMPTED) !== "true") {
+            sessionStorage.setItem(STORAGE_PROSPECTS_LOAD_RECOVERY_ATTEMPTED, "true");
+            sessionStorage.removeItem(STORAGE_PROSPECTS_AUTO_REFRESH_BLOCKED);
+            clearDynamicLists();
+            renderDebugParameters();
+            setRuntimeStatus("Genesys authentication requires refresh. Redirecting to login/MFA...");
+            await clearTokenAndStartPKCELogin();
+            return;
+          }
+
+          clearDynamicLists();
+          await updateSearchDebugAttribute(token);
+          renderDebugParameters();
+          setRuntimeStatus("Unable to load values: " + errorMessage, true);
+        }
+      }
+
+      function createHttpError(message, status, payload) {
+        const error = new Error(message || `HTTP error: ${status}`);
+        error.status = Number(status || 0);
+        error.payload = payload || null;
+        return error;
+      }
+
+      function shouldRecoverGenesysLogin(error) {
+        const status = Number(error && error.status ? error.status : 0);
+        const message = getErrorMessage(error).toLowerCase();
+        if ([401, 403].includes(status)) return true;
+        if (status === 404 && (message.includes("not found") || message.includes("not_found") || message.includes("unable to find"))) return true;
+        return (
+          message.includes("unauthorized") ||
+          message.includes("forbidden") ||
+          message.includes("mfa") ||
+          message.includes("authentication") ||
+          message.includes("not authenticated") ||
+          message.includes("invalid token") ||
+          message.includes("expired token") ||
+          message.includes("not found")
+        );
+      }
+
+
+      function buildActionInput(extra = {}) {
+        return {
+          conversationId: context.conversationId,
+          communicationId: context.communicationId,
+          participantId: context.participantId,
+          typeOfInteraction: typeSelect.value,
+          ...extra,
+        };
+      }
+
+      function rebuildDependentOptionsFromRows() {
+        const selectedType = typeSelect.value;
+        const matchingRows = state.prospectRows.filter((row) => !selectedType || !row.typeOfInteraction || valuesEqual(row.typeOfInteraction, selectedType));
+        state.contactReasons = uniqueSortedOptions(matchingRows.map((row) => ({
+          label: row.contactReason,
+          value: row.contactReason,
+          typeOfInteraction: row.typeOfInteraction,
+        })));
+        state.outcomes = uniqueSortedOptions(matchingRows.map((row) => ({
+          label: row.interactionOutcome,
+          value: row.interactionOutcome,
+          typeOfInteraction: row.typeOfInteraction,
+          contactReason: row.contactReason,
+        })));
+        state.debugInfo.contactOptions = state.contactReasons.length;
+        state.debugInfo.outcomeOptions = getVisibleOutcomeOptions().length;
+      }
+
+      function uniqueSortedOptions(options) {
+        const seen = new Map();
+        options.forEach((item) => {
+          const label = cleanOptionValue(item.label);
+          const value = cleanOptionValue(item.value || label);
+          const typeOfInteraction = cleanOptionValue(item.typeOfInteraction);
+          const contactReason = cleanOptionValue(item.contactReason);
+          if (!label) return;
+          const key = [label, typeOfInteraction, contactReason].map(normalizeOptionKey).join("||");
+          if (!seen.has(key)) {
+            seen.set(key, {
+              label,
+              value,
+              typeOfInteraction,
+              contactReason,
+            });
+          }
+        });
+        return Array.from(seen.values()).sort((a, b) => a.label.localeCompare(b.label));
+      }
+
+      function uniqueSortedDisplayOptions(options) {
+        const seen = new Map();
+        options.forEach((item) => {
+          const label = cleanOptionValue(item.label);
+          const value = cleanOptionValue(item.value || label);
+          const typeOfInteraction = cleanOptionValue(item.typeOfInteraction);
+          if (!label) return;
+          const key = [label, value, typeOfInteraction].map(normalizeOptionKey).join("||");
+          if (!seen.has(key)) {
+            seen.set(key, {
+              label,
+              value,
+              typeOfInteraction,
+              contactReason: cleanOptionValue(item.contactReason),
+            });
+          }
+        });
+        return Array.from(seen.values()).sort((a, b) => a.label.localeCompare(b.label));
+      }
+
+      function findFirstArray(payload) {
+        if (Array.isArray(payload)) return payload;
+        if (!payload || typeof payload !== "object") return [];
+        const keys = ["entities", "items", "rows", "data", "results", "values", "options", "typeOfInteraction", "types", "interactionTypes", "contactReason", "contactReasons", "interactionOutcome", "outcomes"];
+        for (const key of keys) {
+          if (Array.isArray(payload[key])) return payload[key];
+        }
+        for (const value of Object.values(payload)) {
+          if (Array.isArray(value)) return value;
+          if (value && typeof value === "object") {
+            const nested = findFirstArray(value);
+            if (nested.length) return nested;
+          }
+        }
+        return [];
+      }
+
+      function renderTypeOptions() {
+        const previous = typeSelect.value;
+        typeSelect.innerHTML = '<option value="">---Select---</option>' +
+          state.types.map((item) => `<option value="${escapeHtml(item.value)}">${escapeHtml(item.label)}</option>`).join("");
+        if (previous) typeSelect.value = previous;
+        state.debugInfo.typeOptions = state.types.length;
+      }
+
+      async function onTypeChange() {
+        // Type of Interaction is stored/validated only.
+        // It does not filter or re-fetch Contact Reason / Interaction Outcome values.
+        saveDraft();
+        renderDebugParameters();
+      }
+
+      function applyContactReasonSearch() {
+        const selectedValues = getSelectedOptions("contactReason").map((item) => item.value);
+        const filteredOptions = filterBySearch(state.contactReasons, contactSearch.value);
+        renderOptions("contactReason", filteredOptions, selectedValues);
+        state.debugInfo.contactOptions = filteredOptions.length;
+        renderDebugParameters();
+      }
+
+      function applyInteractionOutcomeSearch() {
+        const selectedValue = INTERACTION_OUTCOME_MULTI_SELECT
+          ? getSelectedOptions("outcome").map((item) => item.value)
+          : getSelectedOption("outcome").value;
+        const filteredOptions = getVisibleOutcomeOptions();
+        renderOptions("outcome", filteredOptions, selectedValue);
+        state.debugInfo.outcomeOptions = filteredOptions.length;
+        renderDebugParameters();
+      }
+
+      function refreshDependentLists() {
+        contactSearch.value = "";
+        outcomeSearch.value = "";
+        renderOptions("contactReason", filterByType(state.contactReasons));
+        renderOptions("outcome", getVisibleOutcomeOptions());
+        state.debugInfo.contactOptions = filterByType(state.contactReasons).length;
+        state.debugInfo.outcomeOptions = getVisibleOutcomeOptions().length;
+        restoreDraftSelections();
+        renderOptions("outcome", getVisibleOutcomeOptions(), INTERACTION_OUTCOME_MULTI_SELECT ? getSelectedOptions("outcome").map((item) => item.value) : getSelectedOption("outcome").value);
+        state.debugInfo.outcomeOptions = getVisibleOutcomeOptions().length;
+      }
+
+      function resetContactReasonSelections() {
+        state.selectedContactReasons.clear();
+        state.selectedOutcomes.clear();
+        Array.from(document.querySelectorAll('input[name="contactReason"]')).forEach((box) => {
+          box.checked = false;
+        });
+        contactSearch.value = "";
+        outcomeSearch.value = "";
+        renderOptions("contactReason", filterByType(state.contactReasons));
+        refreshInteractionOutcomesForContact();
+        saveDraft();
+      }
+
+      function refreshInteractionOutcomesForContact() {
+        outcomeSearch.value = "";
+        state.selectedOutcomes.clear();
+        const filteredOptions = getVisibleOutcomeOptions();
+        renderOptions("outcome", filteredOptions);
+        state.debugInfo.outcomeOptions = filteredOptions.length;
+        renderDebugParameters();
+      }
+
+      function getVisibleOutcomeOptions() {
+        return filterBySearchAndContact(state.outcomes, outcomeSearch.value);
+      }
+
+      function filterByType(options) {
+        // No dependency between Type of Interaction and Contact Reason/Interaction Outcome.
+        // Keep this function for backward compatibility with existing calls, but return all values.
+        return Array.isArray(options) ? options : [];
+      }
+
+      function valuesEqual(left, right) {
+        return normalizeOptionKey(left) === normalizeOptionKey(right);
+      }
+
+      function filterBySearch(options, searchText) {
+        const term = normalizeSearchText(searchText);
+        const sourceOptions = Array.isArray(options) ? options : [];
+        if (!term) return sourceOptions;
+        return sourceOptions.filter((item) => normalizeSearchText(item.label).includes(term) || normalizeSearchText(item.value).includes(term));
+      }
+
+      function filterBySearchAndContact(options, searchText) {
+        const selectedContacts = getSelectedOptions("contactReason").map((item) => item.value);
+        let filteredOptions = Array.isArray(options) ? options : [];
+
+        if (selectedContacts.length) {
+          filteredOptions = filteredOptions.filter((item) => {
+            if (!item.contactReason) return false;
+            return selectedContacts.some((selectedContact) => valuesEqual(item.contactReason, selectedContact));
+          });
+        }
+
+        filteredOptions = uniqueSortedDisplayOptions(filteredOptions);
+
+        const term = normalizeSearchText(searchText);
+        if (!term) return filteredOptions;
+        return filteredOptions.filter((item) => normalizeSearchText(item.label).includes(term) || normalizeSearchText(item.value).includes(term));
+      }
+
+      function splitContactReasonText(value) {
+        const text = String(value || "");
+        if (!text) return [];
+        return text
+          .replaceAll("||", "\n")
+          .replaceAll("\u21E2", "\n")
+          .split("\n")
+          .map(cleanOptionValue)
+          .filter(Boolean);
+      }
+
+      function splitInteractionOutcomeText(value) {
+        const text = String(value || "");
+        if (!text) return [];
+        return text
+          .replaceAll("||", "\n")
+          .replaceAll("\u21E2", "\n")
+          .split("\n")
+          .map(cleanOptionValue)
+          .filter(Boolean);
+      }
+
+      function cleanOptionValue(value) {
+        return String(value || "")
+          .replace(/\s+/g, " ")
+          .trim();
+      }
+
+      function normalizeOptionKey(value) {
+        return cleanOptionValue(value).toLowerCase();
+      }
+
+      function normalizeSearchText(value) {
+        return cleanOptionValue(value).toLowerCase();
+      }
+
+      function renderOptions(name, options, selectedValue = "") {
+        const container = document.getElementById(name === "contactReason" ? "contactOptions" : "outcomeOptions");
+        if (!container) return;
+
+        if (!options.length) {
+          container.innerHTML = '<div class="option">No matching values found</div>';
+          return;
+        }
+
+        const selectedValues = Array.isArray(selectedValue)
+          ? selectedValue.map(cleanOptionValue).filter(Boolean)
+          : (name === "outcome" ? splitInteractionOutcomeText(selectedValue) : splitContactReasonText(selectedValue));
+
+        container.innerHTML = options.map((item) => {
+          const isChecked = selectedValues.some((value) => valuesEqual(value, item.value)) ? " checked" : "";
+          const inputType = "checkbox";
+          return `<label class="option"><input name="${name}" type="${inputType}" value="${escapeHtml(item.value)}" data-label="${escapeHtml(item.label)}"${isChecked} /> ${escapeHtml(item.label)}</label>`;
+        }).join("");
+        wireOptionSelect(container, name);
+      }
+
+      function getSelectionStore(name) {
+        return name === "contactReason" ? state.selectedContactReasons : state.selectedOutcomes;
+      }
+
+      function updateSelectionStore(name, value, label, checked) {
+        const store = getSelectionStore(name);
+        const key = normalizeOptionKey(value);
+        if (!key) return;
+
+        if (checked) {
+          if (name === "outcome" && !INTERACTION_OUTCOME_MULTI_SELECT) {
+            store.clear();
+          }
+          store.set(key, {
+            value: cleanOptionValue(value),
+            label: cleanOptionValue(label || value),
+          });
+        } else {
+          store.delete(key);
+        }
+      }
+
+      function wireOptionSelect(container, name) {
+        Array.from(container.querySelectorAll(`input[name="${name}"]`)).forEach((box) => {
+          box.addEventListener("change", () => {
+            if (
+              name === "contactReason" &&
+              box.checked &&
+              MAX_CONTACT_REASON_SELECTIONS > 0 &&
+              state.selectedContactReasons.size >= MAX_CONTACT_REASON_SELECTIONS
+            ) {
+              box.checked = false;
+              showValidationError(
+                `Maximum ${MAX_CONTACT_REASON_SELECTIONS} Contact Reasons can be selected.`,
+                contactSearch
+              );
+              return;
+            }
+
+            validationMessage.textContent = "";
+
+            if (name === "outcome" && !INTERACTION_OUTCOME_MULTI_SELECT && box.checked) {
+              Array.from(container.querySelectorAll(`input[name="${name}"]`)).forEach((otherBox) => {
+                if (otherBox !== box) otherBox.checked = false;
+              });
+            }
+
+            updateSelectionStore(
+              name,
+              box.value,
+              box.dataset.label || box.value,
+              box.checked
+            );
+
+            if (name === "contactReason") {
+              refreshInteractionOutcomesForContact();
+            }
+            saveDraft();
+          });
+        });
+      }
+
+      function getSelectedOption(name) {
+        const selected = getSelectedOptions(name)[0];
+        return selected || { value: "", label: "" };
+      }
+
+      function getSelectedOptions(name) {
+        return Array.from(getSelectionStore(name).values());
+      }
+
+      function getSelectedContactReasonText() {
+        return getSelectedOptions("contactReason")
+          .map((item) => item.label)
+          .filter(Boolean)
+          .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
+          .join(CONTACT_REASON_SEPARATOR);
+      }
+
+      function getSelectedInteractionOutcomeText() {
+        const selectedOutcomes = getSelectedOptions("outcome")
+          .map((item) => item.label)
+          .filter(Boolean);
+
+        if (!INTERACTION_OUTCOME_MULTI_SELECT) {
+          return selectedOutcomes[0] || "";
+        }
+
+        return selectedOutcomes
+          .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
+          .join(INTERACTION_OUTCOME_SEPARATOR);
+      }
+
+      function saveDraft() {
+        if (!context.conversationId || !context.communicationId) return;
+        const contacts = getSelectedOptions("contactReason");
+        const outcomes = getSelectedOptions("outcome");
+        const draft = {
+          typeOfInteraction: typeSelect.value,
+          cardAccountValue: cardAccountSelect.value,
+          contactReasons: contacts.map((item) => item.value),
+          contactReason: contacts.map((item) => item.value).join(CONTACT_REASON_SEPARATOR),
+          interactionOutcomes: outcomes.map((item) => item.value),
+          interactionOutcome: outcomes.map((item) => item.value).join(INTERACTION_OUTCOME_SEPARATOR),
+          remarks: remarks.value,
+        };
+        sessionStorage.setItem(draftKey, JSON.stringify(draft));
+      }
+
+      function restoreDraft() {
+        const draft = getDraft();
+        if (!draft) return;
+        if (draft.typeOfInteraction) typeSelect.value = draft.typeOfInteraction;
+        if (draft.cardAccountValue && Array.from(cardAccountSelect.options).some((option) => option.value === draft.cardAccountValue)) {
+          cardAccountSelect.value = draft.cardAccountValue;
+        }
+        if (draft.remarks) remarks.value = draft.remarks;
+      }
+
+      function restoreDraftSelections() {
+        const draft = getDraft();
+        if (!draft) return;
+        const contactValues = Array.isArray(draft.contactReasons)
+          ? draft.contactReasons
+          : splitContactReasonText(draft.contactReason || "");
+        setCheckedValues("contactReason", contactValues);
+        const outcomeValues = Array.isArray(draft.interactionOutcomes)
+          ? draft.interactionOutcomes
+          : splitInteractionOutcomeText(draft.interactionOutcome || "");
+        setCheckedValues("outcome", INTERACTION_OUTCOME_MULTI_SELECT ? outcomeValues : outcomeValues.slice(0, 1));
+      }
+
+      function getDraft() {
+        try {
+          return JSON.parse(sessionStorage.getItem(draftKey) || "null");
+        } catch (_) {
+          return null;
+        }
+      }
+
+      function setCheckedValue(name, value) {
+        if (!value) return;
+        const box = Array.from(document.querySelectorAll(`input[name="${name}"]`)).find((item) => valuesEqual(item.value, value));
+        if (box) box.checked = true;
+      }
+
+      function setCheckedValues(name, values) {
+        const store = getSelectionStore(name);
+        store.clear();
+
+        const requestedValues = (values || []).map(cleanOptionValue).filter(Boolean);
+        const valueSet = new Set(requestedValues.map(normalizeOptionKey));
+        const sourceOptions = name === "contactReason" ? state.contactReasons : state.outcomes;
+
+        requestedValues.forEach((value) => {
+          const option = (sourceOptions || []).find((item) => valuesEqual(item.value, value));
+          updateSelectionStore(name, value, option ? option.label : value, true);
+        });
+
+        Array.from(document.querySelectorAll(`input[name="${name}"]`)).forEach((item) => {
+          item.checked = valueSet.has(normalizeOptionKey(item.value));
+        });
+      }
+      function appendSearchLog(message) {
+        const safeMessage = String(message || "").trim();
+        if (!safeMessage) return;
+        state.debugInfo.searchLog = state.debugInfo.searchLog
+          ? `${state.debugInfo.searchLog} ==> ${safeMessage}`
+          : safeMessage;
+        renderDebugParameters();
+      }
+
+      async function updateSearchDebugAttribute(token) {
+        await updateDebugAttributeSafe(token, SEARCH_DEBUG_ATTRIBUTE_NAME, buildSearchDebugLog());
+      }
+
+      function buildSearchDebugLog() {
+        return [
+          new Date().toISOString(),
+          `version::${APP_VERSION || "(blank)"}`,
+          "stage::DROPDOWN_DATA_LOAD",
+          "status::SUCCESS",
+          `typeOptions::${state.debugInfo.typeOptions}`,
+          `contactOptions::${state.debugInfo.contactOptions}`,
+          `outcomeOptions::${state.debugInfo.outcomeOptions}`
+        ].join(" ==> ");
+      }
+
+
+      function showValidationError(message, focusElement) {
+        validationMessage.textContent = message || "";
+        if (focusElement && typeof focusElement.focus === "function") {
+          setTimeout(() => focusElement.focus(), 0);
+        }
+      }
+
+      async function submitProspects() {
+        validationMessage.textContent = "";
+        resetSubmitDebugInfo();
+
+        const token = getAccessToken();
+        if (!token) {
+          if (AUTO_REFRESH_TOKEN_ENABLED && sessionStorage.getItem(STORAGE_PROSPECTS_AUTO_REFRESH_BLOCKED) !== "true") {
+            authRow.hidden = true;
+            showValidationError("OAuth token missing. Auto refreshing token...", submitButton);
+            await autoRefreshOAuthToken();
+            return;
+          }
+          authRow.hidden = true;
+          showValidationError("OAuth token missing. Token refresh is required.", submitButton);
+          return;
+        }
+
+        const interactionType = typeSelect.value;
+        const interactionTypeLabel = getSelectedTypeLabel();
+        const selectedContacts = getSelectedOptions("contactReason");
+        const contactReasonText = getSelectedContactReasonText();
+        const selectedOutcomes = getSelectedOptions("outcome");
+        const interactionOutcomeText = getSelectedInteractionOutcomeText();
+        const wrapupCodeName = buildWrapupCodeName(contactReasonText, interactionOutcomeText);
+        const selectedCardAccount = getSelectedCardAccount();
+
+if (!interactionType) {
+          showValidationError("Please select Type of Interaction", typeSelect);
+          return;
+        }
+        if (!selectedContacts.length) {
+          showValidationError("Please select Contact Reason", contactSearch);
+          return;
+        }
+        if (!selectedOutcomes.length) {
+          showValidationError("Please select Interaction Outcome", outcomeSearch);
+          return;
+        }
+        if (!wrapupCodeName) {
+          showValidationError("Unable to build wrap-up code name", outcomeSearch);
+          return;
+        }
+        if (!context.conversationId || !context.participantId || !context.communicationId) {
+          showValidationError("Missing conversationId, agentParticipantId or agentCommunicationId", submitButton);
+          return;
+        }
+
+        try {
+          submitButton.disabled = true;
+          state.debugInfo.wrapupCodeName = wrapupCodeName;
+          appendSubmitLog("SUBMIT_START");
+          appendSubmitLog(`cardAccount::${selectedCardAccount.label}`);
+          appendSubmitLog(`type::${interactionTypeLabel}`);
+          appendSubmitLog(`contactReason::${contactReasonText}`);
+          appendSubmitLog(`interactionOutcome::${interactionOutcomeText}`);
+          appendSubmitLog(`wrapupName::${wrapupCodeName}`);
+          await updateAssignDebugAttribute(token);
+          const requestId = `PROSPECT_${Date.now()}_${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
+          appendSubmitLog(`requestId::${requestId}`);
+
+          setRuntimeStatus("Saving Prospect details and starting wrap-up processing...");
+
+          // Save the selected business data and workflow runtime values first.
+          await setParticipantAttributes(token, {
+            Agent_Prospect_Selected_AccountOrCard_Id: selectedCardAccount.value || "",
+            Agent_Prospect_Selected_AccountOrCard_Display: selectedCardAccount.label || "",
+            Agent_Prospect_Selected_TypeOfInteraction: interactionTypeLabel,
+            Agent_Prospect_Selected_ContactReason: contactReasonText,
+            Agent_Prospect_Selected_InteractionOutcome: interactionOutcomeText,
+            Agent_Prospect_Selected_CombinedWrapupCodeName: wrapupCodeName,
+            Agent_Prospect_Selected_ChannelType: selectedChannel,
+            Agent_Prospect_Selected_Remarks: remarks.value,
+            Agent_Prospect_SubmittedDateTime: new Date().toISOString(),
+
+            // Runtime values required by the currently published Prospect workflow.
+            AFT_GCB_ProspectWrapupCodeName: wrapupCodeName,
+            AFT_GCB_ProspectAgentParticipantId: context.participantId,
+            AFT_GCB_ProspectAgentCommunicationId: context.communicationId,
+            AFT_GCB_ProspectRequestId: requestId
+          });
+
+          appendSubmitLog("PROSPECT_DATA_SAVED");
+          await updateAssignDebugAttribute(token);
+
+          // Keep the existing Prospect log marker for backward compatibility
+          // with DEV and any trigger configuration that still checks the log.
+          appendSubmitLog("WORKFLOW_TRIGGERED_STATUS_PENDING");
+          await updateAssignDebugAttribute(token);
+
+          // Dedicated operational trigger marker. This must not depend on the
+          // participant logging flag.
+          await setParticipantAttributes(token, {
+            AFT_GCB_ProspectTriggerStatus: "READY"
+          });
+
+          // PENDING must be the final participant-data update because it is the
+          // Process Automation Trigger match condition. Do not write any
+          // participant attributes after this call.
+          await setParticipantAttributes(token, {
+            AFT_GCB_ProspectWrapupStatus: "PENDING"
+          });
+
+          if (wrapupConfig.disconnectAfterSubmit) {
+            if (getMediaEndpoint() === "messages") {
+              setRuntimeStatus("Prospect submitted. Disconnecting current chat...");
+              appendSubmitLog("DISCONNECT_REQUESTED");
+              await disconnectCurrentMessageCommunication(token);
+              appendSubmitLog("COMMUNICATION_DISCONNECTED");
+            } else {
+              // Disconnect is currently implemented only for the existing Messaging channel.
+              // Never call the Messaging disconnect endpoint for Voice/Email/Callback/legacy Chat.
+              appendSubmitLog(`DISCONNECT_SKIPPED_UNSUPPORTED_MEDIA::${mediaType}`);
+            }
+          } else {
+            appendSubmitLog("DISCONNECT_SKIPPED_FLAG_FALSE");
+          }
+
+          saveDraft();
+          renderDebugParameters();
+          const successMessage = wrapupConfig.disconnectAfterSubmit && getMediaEndpoint() === "messages"
+            ? "Prospect submitted, wrap-up processing started, and chat disconnected successfully."
+            : "Prospect submitted. Wrap-up processing started.";
+          setRuntimeStatus(successMessage);
+          centralStatus("prospects", "success", successMessage);
+        } catch (error) {
+          submitButton.disabled = false;
+          appendSubmitLog(`ERROR::${getErrorMessage(error)}`);
+          if (token) await updateAssignDebugAttribute(token);
+          renderDebugParameters();
+          setRuntimeStatus("Submit failed: " + getErrorMessage(error), true);
+          centralStatus("prospects", "failed", getErrorMessage(error));
+        }
+      }
+
+      function resetSubmitDebugInfo() {
+        state.debugInfo.wrapupCodeName = "";
+        state.debugInfo.wrapupCodeId = "";
+        state.debugInfo.wrapupCreated = "";
+        state.debugInfo.submitLog = "";
+        renderDebugParameters();
+      }
+
+      function appendSubmitLog(message) {
+        const safeMessage = String(message || "").trim();
+        if (!safeMessage) return;
+        state.debugInfo.submitLog = state.debugInfo.submitLog
+          ? `${state.debugInfo.submitLog} ==> ${safeMessage}`
+          : safeMessage;
+        renderDebugParameters();
+      }
+
+      async function updateAssignDebugAttribute(token) {
+        await updateDebugAttributeSafe(token, ASSIGN_DEBUG_ATTRIBUTE_NAME, buildAssignDebugLog());
+      }
+
+      function buildAssignDebugLog() {
+        const submitLog = state.debugInfo.submitLog || "NO_SUBMIT_LOG";
+        const failed = submitLog.includes("ERROR::");
+        return [
+          new Date().toISOString(),
+          `version::${APP_VERSION || "(blank)"}`,
+          "stage::PROSPECT_SUBMIT",
+          `status::${failed ? "FAILED" : "IN_PROGRESS_OR_SUCCESS"}`,
+          `selectedAccountOrCard::${getSelectedCardAccount().value || "(not selected - optional)"}`,
+          `type::${getSelectedTypeLabel() || "(blank)"}`,
+          `contactReason::${getSelectedContactReasonText() || "(blank)"}`,
+          `interactionOutcome::${getSelectedInteractionOutcomeText() || "(blank)"}`,
+          `wrapupCodeName::${state.debugInfo.wrapupCodeName || "(blank)"}`,
+          `wrapupCodeId::${state.debugInfo.wrapupCodeId || "(blank)"}`,
+          `wrapupCreated::${state.debugInfo.wrapupCreated || "(blank)"}`,
+          submitLog
+        ].join(" ==> ");
+      }
+
+      function buildWrapupCodeName(contactReason, interactionOutcome) {
+        const left = String(contactReason || "").trim();
+        const right = String(interactionOutcome || "").trim();
+        if (!left || !right) return "";
+        return `${left}${wrapupConfig.nameSeparator}${right}`;
+      }
+
+      async function disconnectCurrentMessageCommunication(token) {
+        const url = `${API_BASE}/api/v2/conversations/messages/${encodeURIComponent(context.conversationId)}/participants/${encodeURIComponent(context.participantId)}/communications/${encodeURIComponent(context.communicationId)}`;
+        const response = await fetch(url, {
+          method: "PATCH",
+          headers: {
+            Authorization: "Bearer " + token,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ state: "disconnected" }),
+        });
+        const text = await response.text();
+        const payload = parseJson(text);
+        if (!response.ok) {
+          throw new Error(payload.message || payload.error || `Chat disconnect failed: ${response.status}`);
+        }
+        return payload;
+      }
+
+      function getSelectedTypeLabel() {
+        const selected = typeSelect.options[typeSelect.selectedIndex];
+        return selected && selected.value ? selected.textContent : typeSelect.value;
+      }
+
+      async function updateDebugAttributeSafe(token, attributeName, logText) {
+        try {
+          if (!token || !attributeName || !context.conversationId || !context.participantId) return;
+          if (!ENABLE_PARTICIPANT_LOGS) {
+            try { if (window.GcbDebug) window.GcbDebug.log("INFO", "PARTICIPANT_LOG_SKIPPED", "AFT_GCB_EnableParticipantLogs=false"); } catch (_) {}
+            return;
+          }
+          await setParticipantAttributes(token, {
+            [attributeName]: truncateForAttribute(logText, DEBUG_ATTRIBUTE_MAX_LENGTH),
+          });
+        } catch (_) {
+          // Debug attribute update should not stop the main Prospects flow.
+        }
+      }
+
+      function truncateForAttribute(value, maxLength) {
+        const text = String(value || "").trim();
+        if (!maxLength || text.length <= maxLength) return text;
+        return text.substring(0, maxLength);
+      }
+
+      async function setParticipantAttributes(token, attributes) {
+        // Preserve existing Messaging PATCH exactly; use cross-media PATCH for other types.
+        const attributePath = getMediaEndpoint() === "messages"
+          ? `/api/v2/conversations/messages/${encodeURIComponent(context.conversationId)}/participants/${encodeURIComponent(context.participantId)}/attributes`
+          : `/api/v2/conversations/${encodeURIComponent(context.conversationId)}/participants/${encodeURIComponent(context.participantId)}/attributes`;
+        const response = await fetch(`${API_BASE}${attributePath}`, {
+          method: "PATCH",
+          headers: {
+            Authorization: "Bearer " + token,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ attributes }),
+        });
+        const text = await response.text();
+        const payload = parseJson(text);
+        if (!response.ok) throw new Error(payload.message || payload.error || `Attribute update failed: ${response.status}`);
+        return payload;
+      }
+
+      async function loginOrRefreshOAuthToken() {
+        sessionStorage.removeItem(STORAGE_PROSPECTS_AUTO_REFRESH_BLOCKED);
+        sessionStorage.removeItem(STORAGE_PROSPECTS_LOAD_RECOVERY_ATTEMPTED);
+        await clearTokenAndStartPKCELogin();
+      }
+
+      async function autoRefreshOAuthToken() {
+        await clearTokenAndStartPKCELogin();
+      }
+
+      async function clearTokenAndStartPKCELogin() {
+        sessionStorage.removeItem("gc_access_token");
+        sessionStorage.removeItem("gc_token_expires_at");
+        sessionStorage.removeItem("pkce_code_verifier");
+        await startPKCELogin();
+      }
+
+      async function startPKCELogin() {
+        const codeVerifier = generateCodeVerifier();
+        const codeChallenge = await generateCodeChallenge(codeVerifier);
+        sessionStorage.setItem("pkce_code_verifier", codeVerifier);
+        sessionStorage.setItem(STORAGE_CLIENT_ID, OAUTH_CLIENT_ID);
+        sessionStorage.setItem(STORAGE_REGION, GENESYS_REGION);
+        sessionStorage.setItem("gcb_gcb_auth_original_url", window.location.href);
+        sessionStorage.setItem("gcb_clientId", OAUTH_CLIENT_ID || "");
+        sessionStorage.setItem("gcb_region", GENESYS_REGION || "");
+        sessionStorage.setItem(STORAGE_PROSPECTS_ORIGINAL_QUERY, buildQueryWithoutOAuthCode());
+        window.location.href =
+          `${LOGIN_BASE}/oauth/authorize?response_type=code` +
+          `&client_id=${encodeURIComponent(OAUTH_CLIENT_ID)}` +
+          `&redirect_uri=${encodeURIComponent(REDIRECT_URI)}` +
+          `&code_challenge=${encodeURIComponent(codeChallenge)}` +
+          `&code_challenge_method=S256`;
+      }
+
+      async function handleOAuthCallback(code) {
+        const codeVerifier = sessionStorage.getItem("pkce_code_verifier");
+        if (!codeVerifier) throw new Error("Missing PKCE code verifier.");
+        const body = new URLSearchParams();
+        body.append("grant_type", "authorization_code");
+        body.append("client_id", OAUTH_CLIENT_ID);
+        body.append("code", code);
+        body.append("redirect_uri", REDIRECT_URI);
+        body.append("code_verifier", codeVerifier);
+        const response = await fetch(`${LOGIN_BASE}/oauth/token`, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body,
+        });
+        const result = parseJson(await response.text());
+        if (!response.ok) throw new Error("Token request failed: " + JSON.stringify(result));
+        sessionStorage.setItem("gc_access_token", result.access_token);
+        sessionStorage.setItem("gc_token_expires_at", String(Date.now() + ((result.expires_in || 3600) * 1000)));
+      }
+
+      function getAccessToken() {
+        const token = sessionStorage.getItem("gc_access_token");
+        const expiresAt = Number(sessionStorage.getItem("gc_token_expires_at") || 0);
+        if (!token) return "";
+        if (!expiresAt || Date.now() > expiresAt - 60000) {
+          sessionStorage.removeItem("gc_access_token");
+          sessionStorage.removeItem("gc_token_expires_at");
+          return "";
+        }
+        return token;
+      }
+
+      function generateCodeVerifier() {
+        const array = new Uint8Array(64);
+        window.crypto.getRandomValues(array);
+        return base64UrlEncode(array);
+      }
+
+      async function generateCodeChallenge(codeVerifier) {
+        const data = new TextEncoder().encode(codeVerifier);
+        const digest = await window.crypto.subtle.digest("SHA-256", data);
+        return base64UrlEncode(new Uint8Array(digest));
+      }
+
+      function base64UrlEncode(arrayBuffer) {
+        let str = "";
+        const bytes = new Uint8Array(arrayBuffer);
+        for (let i = 0; i < bytes.byteLength; i += 1) str += String.fromCharCode(bytes[i]);
+        return btoa(str).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
+      }
+
+      function buildQueryWithoutOAuthCode() {
+        const next = new URLSearchParams(window.location.search);
+        next.delete("code");
+        return next.toString() ? "?" + next.toString() : "";
+      }
+
+      function parseJson(text) {
+        try {
+          return text ? JSON.parse(text) : {};
+        } catch (_) {
+          return { raw: text };
+        }
+      }
+
+      function escapeHtml(value) {
+        return String(value || "").replace(/[&<>"']/g, (char) => ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;",
+        })[char]);
+      }
+
+      function getErrorMessage(error) {
+        return error && error.message ? error.message : String(error || "Unknown error");
+      }
+    </script>
+  </body>
+</html>
