@@ -1,7 +1,7 @@
 <!--
   Author: Sivakumar Chandrahasu | Created: 2026-07-07 | Updated: 2026-07-20
-  Purpose: Prospects wrap-up page for Contact Reason and Interaction Outcome selection.
-           Loads Architect-prepared participant values, filters outcomes, and submits Prospect data to the workflow-trigger process. Maintenance fix: save the final log marker before PENDING so PENDING remains the final participant-data update.
+  Purpose: Session-scoped multi-media Prospects wrap-up page for Contact Reason and Interaction Outcome selection.
+           Loads Architect-prepared participant values, filters outcomes, and submits Prospect data to the workflow-trigger process. Uses the supplied prospectSessionId directly as the participant-attribute suffix (no generated key). Retains the existing fixed workflow-trigger fields for migration compatibility; the workflow must read session-scoped attributes for strict isolation. PENDING remains the final participant-data update.
            Can open directly and silently recover through index.html only when token is missing.
 -->
 <!doctype html>
@@ -9,7 +9,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Prospects_v1.0.2</title>
+    <title>Prospects_v1.1.1-sessionid</title>
     <link rel="stylesheet" href="./css/prospects.css?v=100000" />
 </head>
   <body>
@@ -98,7 +98,7 @@
   <script>
       const DEFAULT_OAUTH_CLIENT_ID = "cc8cd8bf-0e14-4b14-9e4f-4849bc23ed00";
       const DEFAULT_GENESYS_REGION = "mypurecloud.ie";
-      const DEFAULT_APP_VERSION = "Prospects_v1.0.2";
+      const DEFAULT_APP_VERSION = "Prospects_v1.1.1-sessionid";
       const STORAGE_CLIENT_ID = "gcb_clientId";
       const STORAGE_REGION = "gcb_region";
       const STORAGE_PROSPECTS_ORIGINAL_QUERY = "gcb_prospects_original_query";
@@ -116,6 +116,8 @@
         // Legacy aliases remain only as backward-compatible fallbacks.
         communicationId: getParam("agentCommunicationId") || getParam("communicationId"),
         participantId: getParam("agentParticipantId") || getParam("participantId"),
+        // Required: a unique, stable business-session identifier supplied by Agent Script.
+        prospectSessionId: getParam("prospectSessionId"),
       };
 
       const customerDetails = {
@@ -162,7 +164,34 @@
       let ENABLE_PARTICIPANT_LOGS = true;
       let ENABLE_BROWSER_DEBUG = true;
       const DEBUG_ATTRIBUTE_MAX_LENGTH = 20000;
-      const draftKey = `RAK_PROSPECTS_DRAFT_${context.conversationId}_${context.communicationId}`;
+      // The Agent Script supplies the business session ID, which is used directly
+      // in participant attribute names. No hash, alias or second session key.
+      let draftKey = "";
+
+      async function initializeProspectSession() {
+        const sessionId = String(context.prospectSessionId || "").trim();
+        if (!sessionId || ["null", "undefined"].includes(sessionId.toLowerCase())) {
+          throw new Error("Missing required URL parameter: prospectSessionId. Pass a unique and stable session ID.");
+        }
+        // Keep the supplied ID unchanged. Disallow whitespace and characters
+        // that are unsuitable for predictable session-scoped attribute names.
+        if (!/^[A-Za-z0-9_.:-]{1,120}$/.test(sessionId)) {
+          throw new Error("Invalid prospectSessionId. Use 1-120 letters, digits, hyphens, underscores, periods or colons.");
+        }
+        if (!context.conversationId) {
+          throw new Error("Missing required URL parameter: conversationId.");
+        }
+        draftKey = `RAK_PROSPECTS_DRAFT_${context.conversationId}_${sessionId}`;
+      }
+
+      function scopedAttributeName(attributeName) {
+        if (!draftKey) throw new Error("Prospect session ID is not initialized.");
+        return `${attributeName}_${context.prospectSessionId.trim()}`;
+      }
+
+      function scopeParticipantAttributes(attributes) {
+        return Object.fromEntries(Object.entries(attributes).map(([key, value]) => [scopedAttributeName(key), String(value ?? "")]));
+      }
 
 
       const wrapupConfig = {
@@ -452,6 +481,14 @@
       }
 
       async function init() {
+        try {
+          await initializeProspectSession();
+        } catch (error) {
+          submitButton.disabled = true;
+          setRuntimeStatus(getErrorMessage(error), true);
+          centralStatus("prospects", "failed", getErrorMessage(error));
+          return;
+        }
         if (getParam("clientId")) sessionStorage.setItem(STORAGE_CLIENT_ID, getParam("clientId"));
         if (getParam("region") || getParam("gcTargetEnv")) sessionStorage.setItem(STORAGE_REGION, getParam("region") || getParam("gcTargetEnv"));
         applyPageRuntimeSettings();
@@ -548,6 +585,7 @@
           `conversationId: ${context.conversationId || "[missing]"}`,
           `agentCommunicationId: ${context.communicationId || "[missing]"}`,
           `agentParticipantId: ${context.participantId || "[missing]"}`,
+          `prospectSessionId: ${context.prospectSessionId || "[missing]"}`,
           `region: ${GENESYS_REGION || "[missing]"}`,
           `mediaType: ${mediaType}${!rawMediaType || ["null", "undefined"].includes(rawMediaType) ? " (default)" : ""}`,
           `mediaEndpoint: ${mediaEndpoint || "[unsupported]"}`,
@@ -1082,7 +1120,7 @@
       }
 
       function saveDraft() {
-        if (!context.conversationId || !context.communicationId) return;
+        if (!draftKey || !context.conversationId || !context.communicationId) return;
         const contacts = getSelectedOptions("contactReason");
         const outcomes = getSelectedOptions("outcome");
         const draft = {
@@ -1121,6 +1159,7 @@
       }
 
       function getDraft() {
+        if (!draftKey) return null;
         try {
           return JSON.parse(sessionStorage.getItem(draftKey) || "null");
         } catch (_) {
@@ -1230,7 +1269,12 @@ if (!interactionType) {
           showValidationError("Missing conversationId, agentParticipantId or agentCommunicationId", submitButton);
           return;
         }
+        if (!draftKey) {
+          showValidationError("Missing or invalid prospectSessionId; cannot safely submit Prospects.", submitButton);
+          return;
+        }
 
+        let triggerSubmitted = false;
         try {
           submitButton.disabled = true;
           state.debugInfo.wrapupCodeName = wrapupCodeName;
@@ -1246,23 +1290,31 @@ if (!interactionType) {
 
           setRuntimeStatus("Saving Prospect details and starting wrap-up processing...");
 
-          // Save the selected business data and workflow runtime values first.
-          await setParticipantAttributes(token, {
-            Agent_Prospect_Selected_AccountOrCard_Id: selectedCardAccount.value || "",
-            Agent_Prospect_Selected_AccountOrCard_Display: selectedCardAccount.label || "",
-            Agent_Prospect_Selected_TypeOfInteraction: interactionTypeLabel,
-            Agent_Prospect_Selected_ContactReason: contactReasonText,
-            Agent_Prospect_Selected_InteractionOutcome: interactionOutcomeText,
-            Agent_Prospect_Selected_CombinedWrapupCodeName: wrapupCodeName,
-            Agent_Prospect_Selected_ChannelType: selectedChannel,
-            Agent_Prospect_Selected_Remarks: remarks.value,
-            Agent_Prospect_SubmittedDateTime: new Date().toISOString(),
-
-            // Runtime values required by the currently published Prospect workflow.
-            AFT_GCB_ProspectWrapupCodeName: wrapupCodeName,
+          // Store each Prospect selection using the exact supplied Session ID as
+          // the suffix, e.g. AFT_GCB_ProspectContactReason_EMAIL-SESSION-002.
+          const sessionValues = {
+            AFT_GCB_ProspectAccountOrCardId: selectedCardAccount.value || "",
+            AFT_GCB_ProspectAccountOrCardDisplay: selectedCardAccount.label || "",
+            AFT_GCB_ProspectInteractionType: interactionTypeLabel,
+            AFT_GCB_ProspectContactReason: contactReasonText,
+            AFT_GCB_ProspectOutcome: interactionOutcomeText,
+            AFT_GCB_ProspectWrapupName: wrapupCodeName,
+            AFT_GCB_ProspectChannelType: selectedChannel,
+            AFT_GCB_ProspectRemarks: remarks.value,
+            AFT_GCB_ProspectSubmittedDateTime: new Date().toISOString(),
             AFT_GCB_ProspectAgentParticipantId: context.participantId,
             AFT_GCB_ProspectAgentCommunicationId: context.communicationId,
             AFT_GCB_ProspectRequestId: requestId
+          };
+          await setParticipantAttributes(token, {
+            ...scopeParticipantAttributes(sessionValues),
+            // Retain only these unscoped fields for the currently published
+            // trigger/workflow. They reflect the latest request, not history.
+            AFT_GCB_ProspectWrapupCodeName: wrapupCodeName,
+            AFT_GCB_ProspectAgentParticipantId: context.participantId,
+            AFT_GCB_ProspectAgentCommunicationId: context.communicationId,
+            AFT_GCB_ProspectRequestId: requestId,
+            AFT_GCB_ProspectSessionId: context.prospectSessionId
           });
 
           appendSubmitLog("PROSPECT_DATA_SAVED");
@@ -1273,18 +1325,27 @@ if (!interactionType) {
           appendSubmitLog("WORKFLOW_TRIGGERED_STATUS_PENDING");
           await updateAssignDebugAttribute(token);
 
-          // Dedicated operational trigger marker. This must not depend on the
-          // participant logging flag.
+          // Reset the fixed status to READY to guarantee a transition on each
+          // submission even when a preceding workflow has not changed it.
           await setParticipantAttributes(token, {
-            AFT_GCB_ProspectTriggerStatus: "READY"
+            AFT_GCB_ProspectTriggerStatus: "READY",
+            AFT_GCB_ProspectWrapupStatus: "READY",
+            [scopedAttributeName("AFT_GCB_ProspectTriggerStatus")]: "READY",
+            [scopedAttributeName("AFT_GCB_ProspectWrapupStatus")]: "READY"
           });
 
-          // PENDING must be the final participant-data update because it is the
-          // Process Automation Trigger match condition. Do not write any
-          // participant attributes after this call.
+          // Preserve fixed PENDING for the published workflow. The workflow
+          // must use prospectSessionId + requestId to read the scoped values.
+          // No participant-data writes may occur after this final PATCH.
           await setParticipantAttributes(token, {
-            AFT_GCB_ProspectWrapupStatus: "PENDING"
+            AFT_GCB_ProspectWrapupStatus: "PENDING",
+            [scopedAttributeName("AFT_GCB_ProspectWrapupStatus")]: "PENDING",
+            AFT_GCB_ProspectSessionId: context.prospectSessionId,
+            AFT_GCB_ProspectRequestId: requestId
           });
+          triggerSubmitted = true;
+          // The submitted draft is no longer needed in this browser tab.
+          sessionStorage.removeItem(draftKey);
 
           if (wrapupConfig.disconnectAfterSubmit) {
             if (getMediaEndpoint() === "messages") {
@@ -1301,7 +1362,6 @@ if (!interactionType) {
             appendSubmitLog("DISCONNECT_SKIPPED_FLAG_FALSE");
           }
 
-          saveDraft();
           renderDebugParameters();
           const successMessage = wrapupConfig.disconnectAfterSubmit && getMediaEndpoint() === "messages"
             ? "Prospect submitted, wrap-up processing started, and chat disconnected successfully."
@@ -1309,12 +1369,19 @@ if (!interactionType) {
           setRuntimeStatus(successMessage);
           centralStatus("prospects", "success", successMessage);
         } catch (error) {
-          submitButton.disabled = false;
           appendSubmitLog(`ERROR::${getErrorMessage(error)}`);
-          if (token) await updateAssignDebugAttribute(token);
+          // When the trigger was already accepted, do not write any more
+          // participant attributes or advertise the overall submit as failed.
+          if (triggerSubmitted) {
+            setRuntimeStatus("Prospect submitted; post-submit action failed: " + getErrorMessage(error), true);
+            centralStatus("prospects", "success", "Prospect saved and workflow triggered; post-submit action failed.");
+          } else {
+            submitButton.disabled = false;
+            if (token) await updateAssignDebugAttribute(token);
+            setRuntimeStatus("Submit failed: " + getErrorMessage(error), true);
+            centralStatus("prospects", "failed", getErrorMessage(error));
+          }
           renderDebugParameters();
-          setRuntimeStatus("Submit failed: " + getErrorMessage(error), true);
-          centralStatus("prospects", "failed", getErrorMessage(error));
         }
       }
 
